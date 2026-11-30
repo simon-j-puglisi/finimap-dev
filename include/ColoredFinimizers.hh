@@ -57,6 +57,25 @@ constexpr char INDEX_SIGNATURE[8] = {'F', 'I', 'N', 'I', 'M', 'A', 'P', '!'};
 constexpr uint64_t INDEX_FORMAT = 4;     // the format written by default
 constexpr uint64_t MAX_INDEX_FORMAT = 4; // the newest format, which can be written and read
 
+// An index this version cannot read, with a message that says so
+struct UnreadableIndex : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+// The message for an index file that could not be loaded, saying what the file seems to be
+inline std::string unreadable(const std::string &filename, uint64_t format, const std::string &why)
+{
+    if (format == 1)
+        return filename + " cannot be read as a Finimap index (" + why + "). It does not start with the "
+               "signature of indexes built by Finimap from commit 65a91f2 on, so it was read as format 1, "
+               "the format of earlier versions, and it is not a complete index of that format.";
+    return filename + " is a Finimap index of format " + std::to_string(format) + ", but it cannot be read (" + why +
+           "): the file is incomplete, or it was built by a development version of Finimap that laid out format " +
+           std::to_string(format) + " differently" + (format == 4 ? " (format 4 changed until commit d825d94)" : "") +
+           ". Rebuild the index (stage 2 only, from the same .cfm) with this version.";
+}
+
 // Colored finimizers without much compression
 class ColoredFinimizers
 {
@@ -631,7 +650,7 @@ public:
                 in.read(signature, sizeof(signature));
                 in.read(reinterpret_cast<char *>(&format), sizeof(format));
                 if (format < 2 || format > MAX_INDEX_FORMAT)
-                    throw std::runtime_error(filename + " is a Finimap index of format " + to_string(format) + ", which this version of Finimap cannot read (it reads formats 1 to " + to_string(MAX_INDEX_FORMAT) + ")");
+                    throw UnreadableIndex(filename + " is a Finimap index of format " + to_string(format) + ", which this version of Finimap cannot read (it reads formats 1 to " + to_string(MAX_INDEX_FORMAT) + "). Use the version that built it or a newer one, or rebuild the index (stage 2 only) with this version.");
             }
             cerr << "Index format: " << format << endl;
 
@@ -666,17 +685,25 @@ public:
 
             in.exceptions(std::ios::goodbit);
         }
+        catch (const UnreadableIndex &)
+        {
+            throw;
+        }
         catch (const std::ios_base::failure &)
         {
-            throw std::runtime_error(filename + " is not a complete Finimap index (the file ends too early)");
+            throw std::runtime_error(unreadable(filename, format, "the file ends too early"));
         }
         catch (const std::bad_alloc &)
         {
-            throw std::runtime_error(filename + " is not a valid Finimap index");
+            throw std::runtime_error(unreadable(filename, format, "its sizes are impossible"));
         }
         catch (const std::length_error &)
         {
-            throw std::runtime_error(filename + " is not a valid Finimap index");
+            throw std::runtime_error(unreadable(filename, format, "its sizes are impossible"));
+        }
+        catch (const std::runtime_error &e)
+        {
+            throw std::runtime_error(unreadable(filename, format, e.what()));
         }
 
         if (in.peek() != std::ifstream::traits_type::eof())

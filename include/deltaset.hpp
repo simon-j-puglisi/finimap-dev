@@ -69,6 +69,8 @@ public:
     void load(std::istream& in) {
         in.read(reinterpret_cast<char*>(&_n), sizeof(_n));
         in.read(reinterpret_cast<char*>(&_period), sizeof(_period));
+        if (_period == 0)
+            throw std::length_error("DeltaSet period");
 
         _prefix_sums.assign((_n / _period)+1, 0);
         _diffs.assign(_n, 0);

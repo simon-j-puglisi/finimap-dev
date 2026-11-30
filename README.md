@@ -195,6 +195,12 @@ cd ..
 - **Format 1** is the format of earlier versions, with a 32-bit pointer per bucket (4^x / 64
   bytes). It has no signature.
 - `build-fmin --index-format 1`, `2` or `3` still writes those formats, byte for byte as before.
+- `finimap --version` prints the commit the binary was built from and the formats it reads;
+  `build-fmin` and `search-fmin` print the same commit as their first line. An index this
+  version cannot read gets a message that says which format the file is and to rebuild it
+  (stage 2 only). Versions before commit `65a91f2` (such as `68cfca6`) do not know about the
+  signature: given an index of format 2 to 4, they fail with "the file ends too early" or
+  "not a valid Finimap index".
   All four give the same results. `dev/index_sizes.py` reports the size of each part of any
   of them.
 

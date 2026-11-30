@@ -15,6 +15,10 @@
 
 using namespace std;
 
+#ifndef FINIMAP_VERSION
+#define FINIMAP_VERSION "unknown"
+#endif
+
 static vector<string> commands = { "build-fmin", "build-filter", "search-fmin"};
 void print_help(int argc, char** argv){
     (void) argc; // Unused parameter
@@ -35,6 +39,12 @@ int main(int argc, char** argv){
         print_help(argc, argv);
         return 1;
     }
+    if(command == "--version" || command == "version"){
+        cout << "Finimap " << FINIMAP_VERSION << " (writes index format " << INDEX_FORMAT << " by default, reads formats 1 to " << MAX_INDEX_FORMAT << ")" << endl;
+        return 0;
+    }
+    if(command == "build-fmin" || command == "build-filter" || command == "search-fmin")
+        cerr << "Finimap " << FINIMAP_VERSION << endl;
 
     // Drop the first element of argv
     for(int64_t i = 1; i < argc; i++) argv[i-1] = argv[i];
