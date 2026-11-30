@@ -11,6 +11,7 @@
 #   FM_T        threads (default 32)      FM_K     k (default 31)
 #   FM_SBWT_GB  SBWT build memory budget in GB (default 64)
 #   FM_KEEP     set to 1 to keep the .cfm even when it equals the reference
+#   FM_HIST     also write the finimizer length table (--length-histogram) to this file
 set -euo pipefail
 export LC_ALL=C
 
@@ -22,6 +23,8 @@ REFS=$(readlink -f "${FM_REFS:?set FM_REFS}")
 OUT=$(readlink -f "${FM_OUT:-$PWD}")
 T=${FM_T:-32}; K=${FM_K:-31}; SBWT_GB=${FM_SBWT_GB:-64}
 REF_CFM=${FM_REF_CFM:-}
+HIST=()
+if [ -n "${FM_HIST:-}" ]; then HIST=(--length-histogram "$(readlink -f "$FM_HIST")"); fi
 
 echo "FM_STAGE1 start host=$(hostname) date=$(date '+%F %T')"
 echo "repo=$REPO commit=$(git -C "$REPO" rev-parse --short HEAD) submodule=$(git -C "$REPO/finimizer_matrix" rev-parse --short HEAD)"
@@ -39,7 +42,7 @@ if [ -s "$OUT/stage1.time.txt" ] && grep -q '^exit_code 0$' "$OUT/stage1.time.tx
 else
     rm -f "$OUT/idx.cfm" "$OUT/idx.cfm.part"
     python3 "$REPO/dev/timeit.py" "$OUT/stage1.time.part" \
-        "$BIN" build -i "$REFS" -o "$OUT/idx.cfm.part" -k "$K" -t "$T" -d "$OUT/tmp" -m "$SBWT_GB" --reverse \
+        "$BIN" build -i "$REFS" -o "$OUT/idx.cfm.part" -k "$K" -t "$T" -d "$OUT/tmp" -m "$SBWT_GB" --reverse "${HIST[@]}" \
         2> "$OUT/stage1.log"
     mv "$OUT/idx.cfm.part" "$OUT/idx.cfm"
     mv "$OUT/stage1.time.part" "$OUT/stage1.time.txt"
