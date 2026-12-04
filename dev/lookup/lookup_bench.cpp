@@ -1,7 +1,12 @@
 // Finimizer lookup study: Finimap's two structures (Pino for short finimizers, the prefix table
 // for long ones) against "bands": one Elias-Fano-like structure per range of finimizer lengths.
 //
-//   lookup_bench INDEX_PREFIX QUERIES.fna [max_queries]
+//   lookup_bench INDEX_PREFIX QUERIES.fna [max_queries] [filter]
+//
+// With "filter", it studies the negative side instead: a table indexed by the first c
+// characters of a key that tells, for each band, whether some finimizer of the band starts with
+// those characters. A key probes only the bands whose bit is set; with no bit set it has no
+// finimizer, without probing any band.
 //
 // The finimizers are read out of an existing Finimap index, the queries are the keys Finimap
 // looks up for every position of the reads (31 characters, 2 bits each from the top bit, zero
@@ -331,10 +336,11 @@ int main(int argc, char **argv)
 {
     if (argc < 3)
     {
-        cerr << "usage: lookup_bench INDEX_PREFIX QUERIES.fna [max_queries]\n";
+        cerr << "usage: lookup_bench INDEX_PREFIX QUERIES.fna [max_queries] [filter]\n";
         return 1;
     }
     const uint64_t limit = argc > 3 ? stoull(argv[3]) : 20000000;
+    const bool filter_mode = argc > 4 && string(argv[4]) == "filter";
     CompressedColoredFinimizers index;
     index.load(argv[1]);
     Fluke8 &f8 = index.f8;
@@ -497,6 +503,250 @@ int main(int argc, char **argv)
     for (uint64_t L = lo; L <= hi; L++)
         cout << " " << L << ":" << hitlen[L];
     cout << "\n";
+
+    if (filter_mode)
+    {
+        // ---- the negative side: band masks by the first c characters
+        uint64_t misses = 0;
+        for (uint64_t i = 0; i < nq; i++)
+            misses += ref[i] == 0;
+        cout << "MISSES " << 100.0 * misses / nq << "% of the keys have no finimizer\n";
+        struct Cfg
+        {
+            string name;
+            vector<pair<uint64_t, uint64_t>> ranges;
+            bool finimap; // Finimap's own structures as the two bands (short, long)
+        };
+        vector<Cfg> cfgs{{"finimap+mask", {{lo, U}, {U + 1, hi}}, true},
+                         {"bands2", {{lo, 16}, {17, hi}}, false},
+                         {"bands4", best_bands(cnt, lo, hi, 4), false},
+                         {"bands8", best_bands(cnt, lo, hi, 8), false}};
+        for (const Cfg &cf : cfgs)
+        {
+            const uint64_t B = cf.ranges.size();
+            vector<Band> bands;
+            uint64_t band_bits = finimap_bytes * 8;
+            if (!cf.finimap)
+            {
+                bands.resize(B);
+                band_bits = 0;
+                for (uint64_t j = 0; j < B; j++)
+                {
+                    bands[j].build(fins, cf.ranges[j].first, cf.ranges[j].second);
+                    band_bits += bands[j].bits();
+                }
+            }
+            const uint64_t w = B <= 1 ? 1 : B <= 2 ? 2 : B <= 4 ? 4 : 8; // bits per table entry
+            vector<int8_t> band_of(nq, -1);
+            vector<uint64_t> hits(B, 0);
+            for (uint64_t i = 0; i < nq; i++)
+                if (ref[i])
+                    for (uint64_t j = 0; j < B; j++)
+                        if (ref_len[i] >= cf.ranges[j].first && ref_len[i] <= cf.ranges[j].second)
+                            band_of[i] = (int8_t)j, hits[j]++;
+            vector<uint64_t> byp(B);
+            {
+                vector<uint64_t> train(B, 0);
+                for (uint64_t i = 0; i < max<uint64_t>(nq / 100, 1); i++)
+                    if (band_of[i] >= 0)
+                        train[band_of[i]]++;
+                for (uint64_t j = 0; j < B; j++)
+                    byp[j] = j;
+                stable_sort(byp.begin(), byp.end(), [&](uint64_t x, uint64_t y) { return train[x] > train[y]; });
+                if (cf.finimap)
+                    byp = {1, 0}; // Finimap probes the long finimizers first
+            }
+            cout << "\nFILTER-CONFIG " << cf.name << " bands";
+            for (auto &r : cf.ranges)
+                cout << " [" << r.first << "-" << r.second << "]";
+            cout << "  structures " << band_bits / 8e6 << " MB (" << band_bits / nf << " bits/finimizer)\n";
+
+            // without a table: every miss probes every band
+            auto probe_once = [&](uint64_t j, uint64_t key, uint64_t m, uint64_t &fk) -> uint64_t {
+                if (!cf.finimap)
+                    return bands[j].lookup(key, m, fk);
+                auto x = j == 1 ? pt.finiLookup(key, m) : f8.finiLookup(key, m);
+                if (x.first < 0)
+                    return 0;
+                fk = j == 1 ? rank_key[n_f8 + x.first] : rank_key[x.first];
+                return x.second;
+            };
+            vector<uint64_t> out(nq);
+            auto check = [&](const string &what, double ns) {
+                uint64_t bad = 0;
+                for (uint64_t i = 0; i < nq; i++)
+                    bad += out[i] != ref[i];
+                cout << "  " << what << ": " << ns << " ns/query" << (bad ? "  MISMATCHES " + to_string(bad) : "") << "\n";
+            };
+            auto plain = [&](bool sorted) {
+                const vector<Q3> &qs = sorted ? qs_sorted : qs_plain;
+                for (const Q3 &q : qs)
+                {
+                    out[q.pos] = 0;
+                    for (uint64_t r = 0; r < B; r++)
+                    {
+                        uint64_t fk;
+                        if (probe_once(byp[r], q.key, q.m, fk))
+                        {
+                            out[q.pos] = fk | 1;
+                            break;
+                        }
+                    }
+                }
+            };
+            double probes0 = 0;
+            for (uint64_t i = 0; i < nq; i++)
+            {
+                if (band_of[i] < 0)
+                    probes0 += B;
+                else
+                    for (uint64_t r = 0; r < B; r++)
+                        if ((int)byp[r] == band_of[i])
+                        {
+                            probes0 += r + 1;
+                            break;
+                        }
+            }
+            cout << "  no table: " << probes0 / nq << " probes/query\n";
+            check("no table, one at a time, sorted", timeit([&] { plain(true); }));
+            check("no table, one at a time, unsorted", timeit([&] { plain(false); }));
+
+            for (uint64_t c : {11, 12, 13, 14})
+            {
+                // the table: entry x (the first c characters) has bit j if a finimizer of band j
+                // starts with x; a finimizer shorter than c sets the bit of all its extensions
+                const uint64_t entries = uint64_t(1) << (2 * c);
+                vector<uint64_t> tab((entries * w + 63) / 64 + 1, 0);
+                auto setbit = [&](uint64_t x, uint64_t j) { const uint64_t b = x * w + j; tab[b >> 6] |= uint64_t(1) << (b & 63); };
+                auto entry = [&](uint64_t x) -> uint64_t { const uint64_t b = x * w; return (tab[b >> 6] >> (b & 63)) & ((uint64_t(1) << w) - 1); };
+                for (const Fin &f : fins)
+                {
+                    uint64_t j = 0;
+                    while (f.len > cf.ranges[j].second)
+                        j++;
+                    const uint64_t x = f.key >> (64 - 2 * c);
+                    const uint64_t ext = f.len >= c ? 1 : uint64_t(1) << (2 * (c - f.len));
+                    for (uint64_t e = 0; e < ext; e++)
+                        setbit(x + e, j);
+                }
+                uint64_t nonzero = 0;
+                for (uint64_t x = 0; x < entries; x++)
+                    nonzero += entry(x) != 0;
+                const uint64_t all = (uint64_t(1) << B) - 1;
+                auto mask_of = [&](const Q3 &q) -> uint64_t { return q.m < c ? all : entry(q.key >> (64 - 2 * c)); };
+                // statistics
+                uint64_t rej = 0, rej_miss = 0, lost = 0;
+                double probes = 0;
+                for (const Q3 &q : qs_plain)
+                {
+                    const uint64_t m = mask_of(q);
+                    const int bo = band_of[q.pos];
+                    if (m == 0)
+                    {
+                        rej++;
+                        rej_miss += bo < 0;
+                    }
+                    if (bo >= 0 && !((m >> bo) & 1))
+                        lost++;
+                    for (uint64_t r = 0; r < B; r++)
+                        if ((m >> byp[r]) & 1)
+                        {
+                            probes++;
+                            if ((int)byp[r] == bo)
+                                break;
+                        }
+                }
+                cout << "  c=" << c << ": table " << entries * w / 8e6 << " MB (" << w << " bits/entry, " << 100.0 * nonzero / entries
+                     << "% of entries nonzero); answers 'none' for " << 100.0 * rej / nq << "% of the keys (" << (misses ? 100.0 * rej_miss / misses : 0)
+                     << "% of the misses); " << probes / nq << " probes/query" << (lost ? "  LOST HITS " + to_string(lost) : "") << "\n";
+                // timing: one at a time, the table first
+                auto with_tab = [&](bool sorted) {
+                    const vector<Q3> &qs = sorted ? qs_sorted : qs_plain;
+                    for (const Q3 &q : qs)
+                    {
+                        out[q.pos] = 0;
+                        const uint64_t m = mask_of(q);
+                        for (uint64_t r = 0; r < B && m; r++)
+                        {
+                            if (!((m >> byp[r]) & 1))
+                                continue;
+                            uint64_t fk;
+                            if (probe_once(byp[r], q.key, q.m, fk))
+                            {
+                                out[q.pos] = fk | 1;
+                                break;
+                            }
+                        }
+                    }
+                };
+                check("  c=" + to_string(c) + ", one at a time, sorted", timeit([&] { with_tab(true); }));
+                check("  c=" + to_string(c) + ", one at a time, unsorted", timeit([&] { with_tab(false); }));
+                if (cf.finimap)
+                    continue;
+                // prefetched: table entries for a group, then that group's probes of its set bands
+                auto with_tab_pf = [&](bool sorted) {
+                    const vector<Q3> &qs = sorted ? qs_sorted : qs_plain;
+                    const uint64_t G = 16;
+                    uint64_t M[G], S[G * 8], E[G * 8];
+                    for (uint64_t g0 = 0; g0 < nq; g0 += G)
+                    {
+                        const uint64_t g1 = min(nq, g0 + G);
+                        for (uint64_t t = g0; t < g1; t++)
+                            __builtin_prefetch(&tab[((qs[t].key >> (64 - 2 * c)) * w) >> 6]);
+                        for (uint64_t t = g0; t < g1; t++)
+                        {
+                            const uint64_t m = M[t - g0] = mask_of(qs[t]);
+                            for (uint64_t j = 0; j < B; j++)
+                                if ((m >> j) & 1)
+                                    __builtin_prefetch(bands[j].sample_addr((qs[t].key >> (64 - bands[j].W)) >> bands[j].l));
+                        }
+                        for (uint64_t t = g0; t < g1; t++)
+                            for (uint64_t j = 0; j < B; j++)
+                                if ((M[t - g0] >> j) & 1)
+                                {
+                                    const Band &bd = bands[j];
+                                    const uint64_t bj = (qs[t].key >> (64 - bd.W)) >> bd.l;
+                                    const uint64_t p = bd.zsamp[(bj == 0 ? 0 : bj - 1) >> 8];
+                                    __builtin_prefetch(bd.upper.data() + (p >> 6));
+                                    __builtin_prefetch(bd.upper.data() + (p >> 6) + 8);
+                                }
+                        for (uint64_t t = g0; t < g1; t++)
+                            for (uint64_t j = 0; j < B; j++)
+                                if ((M[t - g0] >> j) & 1)
+                                {
+                                    const Band &bd = bands[j];
+                                    uint64_t s0, e0;
+                                    bd.bucket((qs[t].key >> (64 - bd.W)) >> bd.l, s0, e0);
+                                    S[(t - g0) * 8 + j] = s0;
+                                    E[(t - g0) * 8 + j] = e0;
+                                    __builtin_prefetch(bd.lows.address(s0 == 0 ? 0 : s0 - 1));
+                                    if (bd.lenbits)
+                                        __builtin_prefetch(bd.lens.address(s0 == 0 ? 0 : s0 - 1));
+                                }
+                        for (uint64_t t = g0; t < g1; t++)
+                        {
+                            const Q3 &q = qs[t];
+                            out[q.pos] = 0;
+                            for (uint64_t j = 0; j < B; j++)
+                                if ((M[t - g0] >> j) & 1)
+                                {
+                                    uint64_t fk;
+                                    if (bands[j].lookup_range(q.key, q.m, S[(t - g0) * 8 + j], E[(t - g0) * 8 + j], fk))
+                                    {
+                                        out[q.pos] = fk | 1;
+                                        break;
+                                    }
+                                }
+                        }
+                    }
+                };
+                check("  c=" + to_string(c) + ", prefetched, sorted", timeit([&] { with_tab_pf(true); }));
+                check("  c=" + to_string(c) + ", prefetched, unsorted", timeit([&] { with_tab_pf(false); }));
+            }
+        }
+        cout << "\nDONE\n";
+        return 0;
+    }
 
     // ---- band configurations
     vector<pair<string, vector<pair<uint64_t, uint64_t>>>> configs;

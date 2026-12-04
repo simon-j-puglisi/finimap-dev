@@ -10,6 +10,7 @@
 #   FM_SPECIES   collections (default "coli")
 #   FM_QSETS     query sets (default "w0_sub1000 w1_ont1000_e05 w1_ill150")
 #   FM_MAXQ      at most this many keys per query set (default 10000000)
+#   FM_MODE      "filter" for the study of the negative side (default: the band study)
 set -euo pipefail
 export LC_ALL=C
 REPO=${FM_REPO:?set FM_REPO}
@@ -17,11 +18,12 @@ BENCH=${FM_BENCH:-$HOME/proj/pa-bench-runs}
 SPECIES=${FM_SPECIES:-coli}
 QSETS=${FM_QSETS:-w0_sub1000 w1_ont1000_e05 w1_ill150}
 MAXQ=${FM_MAXQ:-10000000}
+MODE=${FM_MODE:-}
 OUT=$PWD
 JOBS=${SLURM_CPUS_PER_TASK:-4}
 . "$REPO/dev/build_finimap.sh"
 COMMIT=$(git -C "$REPO" rev-parse --short HEAD)
-echo "FM_LOOKUP start host=$(hostname) date=$(date '+%F %T') commit=$COMMIT species='$SPECIES' qsets='$QSETS' maxq=$MAXQ"
+echo "FM_LOOKUP start host=$(hostname) date=$(date '+%F %T') commit=$COMMIT species='$SPECIES' qsets='$QSETS' maxq=$MAXQ mode='$MODE'"
 grep -m1 'model name' /proc/cpuinfo || true
 fm_load_modules
 
@@ -52,7 +54,7 @@ for SP in $SPECIES; do
         QF=$BENCH/$SP/queries/$QS.fna
         if [ ! -e "$QF" ]; then echo "FM_SKIP no query file $QF"; continue; fi
         echo "=== $SP $QS"
-        "$BENCHBIN" "$OUT/$SP/idx" "$QF" "$MAXQ" 2> "$OUT/$SP/$QS.err" | tee "$OUT/$SP/$QS.out" \
+        "$BENCHBIN" "$OUT/$SP/idx" "$QF" "$MAXQ" $MODE 2> "$OUT/$SP/$QS.err" | tee "$OUT/$SP/$QS.out" \
             || { echo "FM_ERROR harness failed"; tail -n 5 "$OUT/$SP/$QS.err"; }
         grep -h "finimizers:" "$OUT/$SP/$QS.err" || true
     done
