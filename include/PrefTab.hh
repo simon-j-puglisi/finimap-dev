@@ -265,6 +265,13 @@ class PrefTab {
        return _packed ? (packed_value(i) & 31) : (_F[i] & ((((uint64_t)1) << (_preflen << 1)) - 1));
     }
 
+    // For tools that enumerate the finimizers: the prefix length, the number of prefixes and
+    // the bucket table entry of prefix p (see the constructor)
+    uint64_t preflen() const { return _preflen; }
+    uint64_t nprefs() const { return _nprefs; }
+    uint64_t nfins() const { return _nfins; }
+    uint32_t bucket_entry(uint64_t p) const { return _X[p]; }
+
     // The packed values take a whole number of bytes, so that each is one unaligned load
     static uint64_t packed_width(uint64_t preflen) { return (67 - 2*preflen + 7) / 8 * 8; }
     // Whether index format 4 stores the finimizers packed with this prefix length
